@@ -34,7 +34,7 @@ func init() {
 
 func testInsecureDevicesWhitelist(t *testing.T, sb integration.Sandbox) {
 	if sb.Rootless() {
-		t.SkipNow()
+		t.Skip("not supported on the rootless worker")
 	}
 
 	f := getFrontend(t, sb)

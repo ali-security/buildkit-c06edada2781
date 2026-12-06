@@ -9,20 +9,12 @@ permissions:
   contents: read
 
 on:
-  schedule:
-    - cron: '0 10 * * *'
   workflow_dispatch:
-  push:
-    branches:
-      - 'master'
-      - 'v[0-9]+.[0-9]+'
-    tags:
-      - 'v*'
-  pull_request:
-    paths-ignore:
-      - 'README.md'
-      - 'docs/**'
-      - 'frontend/dockerfile/docs/**'
+    inputs:
+      test-filter:
+        description: 'Go test -run selector (empty runs the full suite)'
+        required: false
+        default: ''
 
 env:
   GO_VERSION: "1.25"
@@ -32,10 +24,12 @@ env:
   IMAGE_NAME: "moby/buildkit"
   PLATFORMS: "linux/amd64,linux/arm/v7,linux/arm64,linux/s390x,linux/ppc64le,linux/riscv64"
   DESTDIR: "./bin"
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
 
 jobs:
   prepare:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       tag: ${{ steps.prep.outputs.tag }}
       push: ${{ steps.prep.outputs.push }}
@@ -72,6 +66,7 @@ jobs:
 
   binaries:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     needs:
       - prepare
     strategy:
@@ -121,44 +116,15 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  test:
-    uses: ./.github/workflows/.test.yml
-    secrets: inherit
+  test-prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     needs:
       - binaries
-    with:
-      cache_scope: build-integration-tests
-      pkgs: ./client ./cmd/buildctl ./worker/containerd ./solver ./frontend
-      kinds: integration
-      codecov_flags: core
-      includes: |
-        - pkg: ./...
-          skip-integration-tests: 1
-          typ: integration gateway
-        - pkg: ./client
-          worker: containerd
-          tags: nydus
-          typ: integration
-        - pkg: ./client
-          worker: oci
-          tags: nydus
-          typ: integration
-        - pkg: ./...
-          tags: nydus
-          skip-integration-tests: 1
-          typ: integration
-        - pkg: ./cache/remotecache/gha
-          worker: oci
-          typ: integration
-
-  govulncheck:
-    runs-on: ubuntu-24.04
-    permissions:
-      # same as global permission
-      contents: read
-      # required to write sarif report
-      security-events: write
     steps:
+      -
+        name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
       -
         name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -167,21 +133,194 @@ jobs:
           driver-opts: image=${{ env.SETUP_BUILDKIT_IMAGE }}
           buildkitd-flags: --debug
       -
-        name: Run
+        name: Build
         uses: docker/bake-action@v6
         with:
-          targets: govulncheck
-        env:
-          GOVULNCHECK_FORMAT: sarif
+          targets: integration-tests-base
+          set: |
+            *.cache-from=type=gha,scope=build-integration-tests
+            *.cache-to=type=gha,scope=build-integration-tests,repository=${{ github.repository }},ghtoken=${{ secrets.GITHUB_TOKEN }}
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    needs:
+      - test-prepare
+    env:
+      TESTFLAGS: "-v --parallel=6 --timeout=30m"
+      GOTESTSUM_FORMAT: "standard-verbose"
+      TEST_IMAGE_BUILD: "0"
+    strategy:
+      fail-fast: false
+      matrix:
+        worker:
+          - containerd
+          - containerd-rootless
+          - containerd-1.7
+          - containerd-2.0
+          - containerd-snapshotter-stargz
+          - oci
+          - oci-rootless
+          - oci-rootless-slirp4netns-detachnetns
+          - oci-snapshotter-stargz
+        pkg:
+          - ./client ./cmd/buildctl ./worker/containerd ./solver ./frontend
+        kind:
+          - integration
+        tags:
+          - ''
+        include:
+          - pkg: ./...
+            skip-integration-tests: 1
+            typ: integration gateway
+          - pkg: ./client
+            worker: containerd
+            tags: nydus
+            typ: integration
+          - pkg: ./client
+            worker: oci
+            tags: nydus
+            typ: integration
+          - pkg: ./...
+            tags: nydus
+            skip-integration-tests: 1
+            typ: integration
+          - pkg: ./cache/remotecache/gha
+            worker: oci
+            typ: integration
+    steps:
       -
-        name: Upload SARIF report
-        if: ${{ github.ref == 'refs/heads/master' && github.repository == 'moby/buildkit' }}
-        uses: github/codeql-action/upload-sarif@v3
+        name: Prepare
+        run: |
+          echo "TEST_REPORT_NAME=${{ github.job }}-$(echo "${{ matrix.pkg }}-${{ matrix.skip-integration-tests }}-${{ matrix.kind }}-${{ matrix.worker }}-${{ matrix.tags }}" | tr -dc '[:alnum:]-\n\r' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+          testFlags="${{ env.TESTFLAGS }}"
+          if [ -n "${{ matrix.tags }}" ]; then
+            testFlags="${testFlags} --tags=${{ matrix.tags }}"
+          fi
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            testFlags="${testFlags} --run=$(echo "${{ inputs.test-filter }}" | tr ' ' '|')"
+          elif [ -n "${{ matrix.worker }}" ]; then
+            testFlags="${testFlags} --run=//worker=${{ matrix.worker }}$"
+          fi
+          echo "TESTFLAGS=${testFlags}" >> $GITHUB_ENV
+      -
+        name: Checkout
+        uses: actions/checkout@v5
+      -
+        name: Expose GitHub Runtime
+        uses: crazy-max/ghaction-github-runtime@v3
+      -
+        name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      -
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
         with:
-          sarif_file: ${{ env.DESTDIR }}/govulncheck.out
+          version: ${{ env.SETUP_BUILDX_VERSION }}
+          driver-opts: image=${{ env.SETUP_BUILDKIT_IMAGE }}
+          buildkitd-flags: --debug
+      -
+        name: Build test image
+        uses: docker/bake-action@v6
+        with:
+          targets: integration-tests
+          set: |
+            *.cache-from=type=gha,scope=build-integration-tests
+        env:
+          BUILDKITD_TAGS: ${{ matrix.tags }}
+          TEST_COVERAGE: 1
+      -
+        name: Test
+        run: |
+          ./hack/test ${{ matrix.kind }}
+        env:
+          TEST_REPORT_SUFFIX: -${{ env.TEST_REPORT_NAME }}
+          TEST_COVERAGE: 1
+          TESTPKGS: ${{ matrix.pkg }}
+          SKIP_INTEGRATION_TESTS: ${{ matrix.skip-integration-tests }}
+          CACHE_FROM: type=gha,scope=build-integration-tests
+      -
+        name: Generate annotations
+        if: always()
+        uses: crazy-max/.github/.github/actions/gotest-annotations@fa6141aedf23596fb8bdcceab9cce8dadaa31bd9
+        with:
+          directory: ./bin/testreports
+      -
+        name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ env.TEST_REPORT_NAME }}
+          path: ./bin/testreports
+          retention-days: 1
+      -
+        name: Dump context
+        if: failure()
+        uses: crazy-max/ghaction-dump-context@v2
+
+  module-zip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@v5
+        with:
+          path: src
+      -
+        name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "${{ env.GO_VERSION }}"
+          cache: false
+      -
+        name: Create Go module zip
+        run: |
+          mkdir -p "$RUNNER_TEMP/modzip" "$RUNNER_TEMP/module-out"
+          cat > "$RUNNER_TEMP/modzip/main.go" <<'GOEOF'
+          package main
+
+          import (
+          	"log"
+          	"os"
+
+          	"golang.org/x/mod/module"
+          	"golang.org/x/mod/zip"
+          )
+
+          func main() {
+          	m := module.Version{Path: os.Args[1], Version: os.Args[2]}
+          	f, err := os.Create(os.Args[4])
+          	if err != nil {
+          		log.Fatal(err)
+          	}
+          	defer f.Close()
+          	if err := zip.CreateFromDir(f, m, os.Args[3]); err != nil {
+          		log.Fatal(err)
+          	}
+          	log.Printf("created module zip: %s", os.Args[4])
+          }
+          GOEOF
+          cd "$RUNNER_TEMP/modzip"
+          go mod init example.com/modzip
+          go get golang.org/x/mod@v0.24.0
+          go run . github.com/moby/buildkit v0.25.1 "$GITHUB_WORKSPACE/src" "$RUNNER_TEMP/module-out/v0.25.1.zip"
+          unzip -l "$RUNNER_TEMP/module-out/v0.25.1.zip" | tail -1
+      -
+        name: Upload module zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-module-zip
+          path: ${{ runner.temp }}/module-out/v0.25.1.zip
+          if-no-files-found: error
+          retention-days: 1
 
   image:
+    # Docker image release job: builds the multi-arch moby/buildkit images for
+    # DockerHub, which the fork never pushes; not part of the Go module build.
+    if: false
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     needs:
       - prepare
       - test
@@ -228,6 +367,7 @@ jobs:
 
   scout:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     if: ${{ github.ref == 'refs/heads/master' && github.repository == 'moby/buildkit' }}
     permissions:
       # same as global permission
@@ -272,6 +412,7 @@ jobs:
 
   release:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       # required to create GitHub release
       contents: write

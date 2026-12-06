@@ -24,7 +24,7 @@ var cdiTests = []func(t *testing.T, sb integration.Sandbox){
 
 func testCDI(t *testing.T, sb integration.Sandbox) {
 	if sb.Rootless() {
-		t.SkipNow()
+		t.Skip("not supported on the rootless worker")
 	}
 
 	integration.SkipOnPlatform(t, "windows")
@@ -101,7 +101,7 @@ annotations:
 
 func testCDINotAllowed(t *testing.T, sb integration.Sandbox) {
 	if sb.Rootless() {
-		t.SkipNow()
+		t.Skip("not supported on the rootless worker")
 	}
 
 	integration.SkipOnPlatform(t, "windows")
@@ -151,7 +151,7 @@ devices:
 
 func testCDIEntitlement(t *testing.T, sb integration.Sandbox) {
 	if sb.Rootless() {
-		t.SkipNow()
+		t.Skip("not supported on the rootless worker")
 	}
 
 	integration.SkipOnPlatform(t, "windows")
@@ -205,7 +205,7 @@ devices:
 
 func testCDIFirst(t *testing.T, sb integration.Sandbox) {
 	if sb.Rootless() {
-		t.SkipNow()
+		t.Skip("not supported on the rootless worker")
 	}
 
 	integration.SkipOnPlatform(t, "windows")
@@ -275,7 +275,7 @@ annotations:
 
 func testCDIWildcard(t *testing.T, sb integration.Sandbox) {
 	if sb.Rootless() {
-		t.SkipNow()
+		t.Skip("not supported on the rootless worker")
 	}
 
 	integration.SkipOnPlatform(t, "windows")
@@ -335,7 +335,7 @@ annotations:
 
 func testCDIClass(t *testing.T, sb integration.Sandbox) {
 	if sb.Rootless() {
-		t.SkipNow()
+		t.Skip("not supported on the rootless worker")
 	}
 
 	integration.SkipOnPlatform(t, "windows")

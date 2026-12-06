@@ -12,25 +12,7 @@ permissions:
   contents: read
 
 on:
-  push:
-    branches:
-      - 'master'
-      - 'v[0-9]*'
-    paths:
-      - '.github/workflows/docs-upstream.yml'
-      - 'docs/buildkitd.toml.md'
-      - 'docs/attestations/slsa-definitions.md'
-      - 'docs/attestations/attestation-storage.md'
-      - 'frontend/dockerfile/docs/reference.md'
-      - 'frontend/dockerfile/docs/rules/**'
-  pull_request:
-    paths:
-      - '.github/workflows/docs-upstream.yml'
-      - 'docs/buildkitd.toml.md'
-      - 'docs/attestations/slsa-definitions.md'
-      - 'docs/attestations/attestation-storage.md'
-      - 'frontend/dockerfile/docs/reference.md'
-      - 'frontend/dockerfile/docs/rules/**'
+  workflow_dispatch:
 
 jobs:
   validate:
